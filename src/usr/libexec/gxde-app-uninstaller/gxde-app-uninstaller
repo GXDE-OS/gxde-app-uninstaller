@@ -14,9 +14,19 @@ xhost +
 HERE=$(dirname $(realpath "$0"))
 PATH="${HERE}:$PATH"
 
+# garma 的 Wayland 会话环境只传给 garma 自身，不传给 worker 及其子进程。
+garma_wayland_env=()
+
 function zenity() {
     if [[ -e /usr/bin/garma ]]; then
-        garma "$@"
+        # pkexec 会清掉 Wayland 环境，提权前已把显示套接字位置传进来。
+        # 仅在确认套接字可用时补回，保证 root garma 仍能连接用户会话；
+        # Wayland 初始化失败时 Qt 会继续尝试 xcb，不会导致对话框无法显示。
+        if (( ${#garma_wayland_env[@]} > 0 )); then
+            env "${garma_wayland_env[@]}" garma "$@"
+        else
+            garma "$@"
+        fi
     else
         $(command -v zenity) "$@"
     fi
@@ -36,8 +46,79 @@ load_transhell_debug
 
 #################################################################
 if [ "$UID" != "0" ]; then
-    pkexec "$0" "$@"
+    # pkexec 会按最小环境启动 root 进程，WAYLAND_DISPLAY/XDG_RUNTIME_DIR 会丢失。
+    # 在提权前把它们作为内部参数传给 root 实例，供 garma 恢复 Wayland 会话。
+    pkexec_args=()
+    if [[ -n "${WAYLAND_DISPLAY:-}" && -n "${XDG_RUNTIME_DIR:-}" ]]; then
+        pkexec_args+=(
+            "--gxde-root-wayland-display=${WAYLAND_DISPLAY}"
+            "--gxde-root-xdg-runtime-dir=${XDG_RUNTIME_DIR}"
+        )
+    fi
+    pkexec "$0" "${pkexec_args[@]}" "$@"
     exit $?
+fi
+
+root_wayland_display=
+root_xdg_runtime_dir=
+while [[ $# -gt 0 ]]; do
+    case "$1" in
+        --gxde-root-wayland-display=*)
+            root_wayland_display="${1#*=}"
+            shift
+            ;;
+        --gxde-root-xdg-runtime-dir=*)
+            root_xdg_runtime_dir="${1#*=}"
+            shift
+            ;;
+        *)
+            break
+            ;;
+    esac
+done
+
+if [[ -n "$root_wayland_display" && -n "$root_xdg_runtime_dir" ]]; then
+    wayland_socket=
+    runtime_ok=1
+
+    if [[ "$root_xdg_runtime_dir" != /* || ! -d "$root_xdg_runtime_dir" ]]; then
+        runtime_ok=0
+    fi
+    if (( runtime_ok )) && [[ -n "${PKEXEC_UID:-}" ]]; then
+        runtime_owner=$(stat -c '%u' -- "$root_xdg_runtime_dir" 2>/dev/null || true)
+        if [[ "$runtime_owner" != "$PKEXEC_UID" ]]; then
+            runtime_ok=0
+        fi
+    fi
+
+    if (( runtime_ok )); then
+        if [[ "$root_wayland_display" == /* ]]; then
+            wayland_socket="$root_wayland_display"
+        else
+            wayland_socket="$root_xdg_runtime_dir/$root_wayland_display"
+        fi
+
+        if [[ ! -S "$wayland_socket" ]]; then
+            wayland_socket=
+        elif [[ -n "${PKEXEC_UID:-}" ]]; then
+            socket_owner=$(stat -c '%u' -- "$wayland_socket" 2>/dev/null || true)
+            if [[ "$socket_owner" != "$PKEXEC_UID" ]]; then
+                wayland_socket=
+            fi
+        fi
+    fi
+
+    if [[ -n "$wayland_socket" ]]; then
+        # 使用绝对路径的 WAYLAND_DISPLAY，避免把用户的 XDG_RUNTIME_DIR
+        # 暴露给 root garma（例如 dconf 会把 root 数据写进用户运行时目录）。
+        garma_wayland_env=(
+            "WAYLAND_DISPLAY=$wayland_socket"
+            "QT_QPA_PLATFORM=wayland;xcb"
+        )
+        log.info "Restored Wayland environment for garma: $wayland_socket"
+    else
+        log.warn "Wayland session unavailable for garma; falling back to X11"
+    fi
 fi
 
 if [ "$#" -ne 2 ]; then
