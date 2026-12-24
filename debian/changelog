@@ -1,3 +1,10 @@
+gxde-app-uninstaller (1.6.6) UNRELEASED; urgency=medium
+
+  * 安全调整：仅本地活跃会话免密码，allow_any 和 allow_inactive 改为
+    auth_admin，SSH/非活跃会话需要管理员认证。
+
+ -- shenmo <shenmo@spark-app.store>  Fri, 25 Dec 2026 00:00:00 +0800
+
 gxde-app-uninstaller (1.6.5) UNRELEASED; urgency=medium
 
   * 修复 pkexec 后 root garma 对话框丢失模糊的问题：提权前记录调用者的
